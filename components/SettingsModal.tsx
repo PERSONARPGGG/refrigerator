@@ -1,40 +1,72 @@
 'use client'
 
 import { useState, useEffect, useTransition } from 'react'
-import { saveApiKeys, deleteApiKey, getKeyStatus } from '@/app/actions'
+import { saveApiKeys, deleteApiKey, getKeyStatus, Provider } from '@/app/actions'
 
-interface KeyStatus { hasAnthropic: boolean; hasOpenai: boolean }
+type KeyStatus = Record<Provider, boolean>
+
 interface Props {
   open: boolean
   onClose: () => void
   onStatusChange: (status: KeyStatus) => void
 }
 
-const PROVIDERS = [
+const PROVIDERS: {
+  key: Provider
+  label: string
+  model: string
+  placeholder: string
+  dot: string
+  ring: string
+}[] = [
   {
-    key: 'anthropic' as const,
+    key: 'anthropic',
     label: 'Anthropic',
     model: 'Claude Sonnet',
     placeholder: 'sk-ant-...',
     dot: 'bg-orange-400',
     ring: 'focus:border-orange-300 focus:ring-orange-100',
-    isSet: (s: KeyStatus) => s.hasAnthropic,
   },
   {
-    key: 'openai' as const,
+    key: 'gemini',
+    label: 'Google',
+    model: 'Gemini 2.5 Pro',
+    placeholder: 'AIza...',
+    dot: 'bg-blue-400',
+    ring: 'focus:border-blue-300 focus:ring-blue-100',
+  },
+  {
+    key: 'openai',
     label: 'OpenAI',
     model: 'GPT-4o',
-    placeholder: 'sk-...',
+    placeholder: 'sk-proj-...',
     dot: 'bg-green-500',
     ring: 'focus:border-green-300 focus:ring-green-100',
-    isSet: (s: KeyStatus) => s.hasOpenai,
+  },
+  {
+    key: 'openrouter',
+    label: 'OpenRouter',
+    model: 'GPT-4o via OpenRouter',
+    placeholder: 'sk-or-v1-...',
+    dot: 'bg-purple-400',
+    ring: 'focus:border-purple-300 focus:ring-purple-100',
   },
 ]
 
+const ACTIVE_LABEL: Record<Provider, string> = {
+  anthropic:  'Claude (Anthropic) 사용 중',
+  gemini:     'Gemini 2.5 Pro (Google) 사용 중',
+  openai:     'GPT-4o (OpenAI) 사용 중',
+  openrouter: 'GPT-4o via OpenRouter 사용 중',
+}
+
+const PRIORITY: Provider[] = ['anthropic', 'gemini', 'openai', 'openrouter']
+
 export default function SettingsModal({ open, onClose, onStatusChange }: Props) {
-  const [values, setValues] = useState({ anthropic: '', openai: '' })
-  const [status, setStatus] = useState<KeyStatus>({ hasAnthropic: false, hasOpenai: false })
-  const [flash, setFlash]   = useState<string | null>(null)
+  const empty = { anthropic: '', gemini: '', openai: '', openrouter: '' }
+  const [values, setValues]   = useState<Record<Provider, string>>(empty)
+  const [status, setStatus]   = useState<KeyStatus>({ anthropic: false, gemini: false, openai: false, openrouter: false })
+  const [flash, setFlash]     = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
 
   useEffect(() => {
@@ -50,29 +82,23 @@ export default function SettingsModal({ open, onClose, onStatusChange }: Props) 
 
   const handleSave = () => {
     startTransition(async () => {
-      await saveApiKeys({ anthropic: values.anthropic, openai: values.openai })
+      await saveApiKeys(values)
       await refresh()
-      setValues({ anthropic: '', openai: '' })
+      setValues(empty)
       setFlash('저장됐어요!')
       setTimeout(() => setFlash(null), 2000)
     })
   }
 
-  const handleDelete = (provider: 'anthropic' | 'openai') => {
+  const handleDelete = (provider: Provider) => {
     startTransition(async () => {
       await deleteApiKey(provider)
       await refresh()
     })
   }
 
-  // 현재 사용될 모델 표시
-  const activeLabel = status.hasAnthropic
-    ? '현재 Claude (Anthropic) 사용 중'
-    : status.hasOpenai
-    ? '현재 GPT-4o (OpenAI) 사용 중'
-    : null
-
-  const canSave = !!(values.anthropic.trim() || values.openai.trim())
+  const activeProvider = PRIORITY.find((p) => status[p])
+  const canSave = Object.values(values).some((v) => v.trim())
 
   if (!open) return null
 
@@ -91,56 +117,52 @@ export default function SettingsModal({ open, onClose, onStatusChange }: Props) 
           >✕</button>
         </div>
 
-        {/* 현재 활성 모델 */}
-        {activeLabel ? (
+        {activeProvider ? (
           <div className="mt-3 mb-5 bg-emerald-50 border border-emerald-100 text-emerald-700 text-xs font-medium px-3 py-2 rounded-lg">
-            ✓ {activeLabel}
+            ✓ {ACTIVE_LABEL[activeProvider]}
           </div>
         ) : (
           <div className="mt-3 mb-5 bg-amber-50 border border-amber-100 text-amber-700 text-xs font-medium px-3 py-2 rounded-lg">
-            ⚠️ API 키를 입력해야 앱을 사용할 수 있어요. 둘 중 하나만 있어도 돼요.
+            ⚠️ 아래 중 하나만 입력하면 돼요. 우선순위: Anthropic → Gemini → OpenAI → OpenRouter
           </div>
         )}
 
-        <div className="space-y-5">
-          {PROVIDERS.map((p) => {
-            const isSet = p.isSet(status)
-            return (
-              <div key={p.key}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                    <span className={`w-2 h-2 rounded-full ${p.dot}`} />
-                    {p.label}
-                    <span className="text-gray-400 font-normal text-xs">{p.model}</span>
-                  </label>
-                  {isSet ? (
-                    <button
-                      onClick={() => handleDelete(p.key)}
-                      disabled={isPending}
-                      className="text-xs text-red-400 hover:text-red-600 transition-colors disabled:opacity-40"
-                    >삭제</button>
-                  ) : (
-                    <span className="text-xs text-gray-300">미설정</span>
-                  )}
-                </div>
-                <div className="relative">
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={values[p.key]}
-                    onChange={(e) => setValues((v) => ({ ...v, [p.key]: e.target.value }))}
-                    placeholder={isSet ? '새 키로 교체하려면 입력' : p.placeholder}
-                    className={`w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-1 pr-20 ${p.ring}`}
-                  />
-                  {isSet && !values[p.key] && (
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-emerald-500 font-semibold pointer-events-none">
-                      설정됨 ✓
-                    </span>
-                  )}
-                </div>
+        <div className="space-y-4">
+          {PROVIDERS.map((p) => (
+            <div key={p.key}>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                  <span className={`w-2 h-2 rounded-full ${p.dot}`} />
+                  {p.label}
+                  <span className="text-gray-400 font-normal text-xs">{p.model}</span>
+                </label>
+                {status[p.key] ? (
+                  <button
+                    onClick={() => handleDelete(p.key)}
+                    disabled={isPending}
+                    className="text-xs text-red-400 hover:text-red-600 transition-colors disabled:opacity-40"
+                  >삭제</button>
+                ) : (
+                  <span className="text-xs text-gray-300">미설정</span>
+                )}
               </div>
-            )
-          })}
+              <div className="relative">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={values[p.key]}
+                  onChange={(e) => setValues((v) => ({ ...v, [p.key]: e.target.value }))}
+                  placeholder={status[p.key] ? '새 키로 교체하려면 입력' : p.placeholder}
+                  className={`w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-1 pr-20 ${p.ring}`}
+                />
+                {status[p.key] && !values[p.key] && (
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-emerald-500 font-semibold pointer-events-none">
+                    설정됨 ✓
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
 
         <p className="text-xs text-gray-400 mt-4">

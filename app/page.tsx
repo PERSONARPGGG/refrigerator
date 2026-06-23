@@ -5,7 +5,7 @@ import ImageUpload from '@/components/ImageUpload'
 import IngredientTags from '@/components/IngredientTags'
 import RecipeCard from '@/components/RecipeCard'
 import SettingsModal from '@/components/SettingsModal'
-import { scanIngredients, getRecipes, getKeyStatus, Recipe } from './actions'
+import { scanIngredients, getRecipes, getKeyStatus, Provider, Recipe } from './actions'
 
 type Step = 'upload' | 'scanning' | 'ingredients' | 'loading' | 'recipes'
 
@@ -15,19 +15,20 @@ const stepIndex: Record<Step, number> = {
 }
 
 export default function Home() {
-  const [step, setStep]               = useState<Step>('upload')
+  const [step, setStep]                 = useState<Step>('upload')
   const [imagePreview, setImagePreview] = useState<string | null>(null)
-  const [ingredients, setIngredients] = useState<string[]>([])
-  const [recipes, setRecipes]         = useState<Recipe[]>([])
-  const [error, setError]             = useState<string | null>(null)
+  const [ingredients, setIngredients]   = useState<string[]>([])
+  const [recipes, setRecipes]           = useState<Recipe[]>([])
+  const [error, setError]               = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [hasKey, setHasKey]           = useState(false)
+  const [hasKey, setHasKey]             = useState(false)
 
   useEffect(() => {
-    getKeyStatus().then(({ hasAnthropic, hasOpenai }) =>
-      setHasKey(hasAnthropic || hasOpenai)
-    )
+    getKeyStatus().then((s) => setHasKey(Object.values(s).some(Boolean)))
   }, [])
+
+  const handleStatusChange = (s: Record<Provider, boolean>) =>
+    setHasKey(Object.values(s).some(Boolean))
 
   const handleImageSelect = async (file: File, preview: string) => {
     if (!hasKey) { setSettingsOpen(true); return }
@@ -123,7 +124,7 @@ export default function Home() {
             onClick={() => setSettingsOpen(true)}
             className="w-full mb-4 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl py-3 hover:bg-amber-100 transition-colors"
           >
-            ⚠️ API 키가 없어요 — 설정에서 입력해주세요
+            ⚠️ API 키가 없어요 — 눌러서 설정하세요
           </button>
         )}
 
@@ -171,7 +172,7 @@ export default function Home() {
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        onStatusChange={({ hasAnthropic, hasOpenai }) => setHasKey(hasAnthropic || hasOpenai)}
+        onStatusChange={handleStatusChange}
       />
     </main>
   )

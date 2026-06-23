@@ -2,9 +2,10 @@
 
 import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
+import { GoogleGenerativeAI } from '@google/generative-ai'
 import { cookies } from 'next/headers'
 
-export type Provider = 'anthropic' | 'openai'
+export type Provider = 'anthropic' | 'gemini' | 'openai' | 'openrouter'
 
 export interface Recipe {
   name: string
@@ -23,49 +24,78 @@ const COOKIE_OPTS = {
   path: '/',
 }
 
-export async function saveApiKeys(keys: { anthropic?: string; openai?: string }) {
+const COOKIE_NAME: Record<Provider, string> = {
+  anthropic:  'anthropic_api_key',
+  gemini:     'gemini_api_key',
+  openai:     'openai_api_key',
+  openrouter: 'openrouter_api_key',
+}
+
+const ENV_NAME: Record<Provider, string> = {
+  anthropic:  'ANTHROPIC_API_KEY',
+  gemini:     'GOOGLE_API_KEY',
+  openai:     'OPENAI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+}
+
+export async function saveApiKeys(keys: Partial<Record<Provider, string>>) {
   const jar = await cookies()
-  if (keys.anthropic?.trim()) jar.set('anthropic_api_key', keys.anthropic.trim(), COOKIE_OPTS)
-  if (keys.openai?.trim())    jar.set('openai_api_key',    keys.openai.trim(),    COOKIE_OPTS)
+  for (const [p, key] of Object.entries(keys) as [Provider, string][]) {
+    if (key?.trim()) jar.set(COOKIE_NAME[p], key.trim(), COOKIE_OPTS)
+  }
 }
 
 export async function deleteApiKey(provider: Provider) {
   const jar = await cookies()
-  jar.delete(provider === 'anthropic' ? 'anthropic_api_key' : 'openai_api_key')
+  jar.delete(COOKIE_NAME[provider])
 }
 
-export async function getKeyStatus(): Promise<{ hasAnthropic: boolean; hasOpenai: boolean }> {
+export async function getKeyStatus(): Promise<Record<Provider, boolean>> {
   const jar = await cookies()
   return {
-    hasAnthropic: !!(jar.get('anthropic_api_key')?.value || process.env.ANTHROPIC_API_KEY),
-    hasOpenai:    !!(jar.get('openai_api_key')?.value    || process.env.OPENAI_API_KEY),
+    anthropic:  !!(jar.get(COOKIE_NAME.anthropic)?.value  || process.env[ENV_NAME.anthropic]),
+    gemini:     !!(jar.get(COOKIE_NAME.gemini)?.value     || process.env[ENV_NAME.gemini]),
+    openai:     !!(jar.get(COOKIE_NAME.openai)?.value     || process.env[ENV_NAME.openai]),
+    openrouter: !!(jar.get(COOKIE_NAME.openrouter)?.value || process.env[ENV_NAME.openrouter]),
   }
 }
 
-// 설정된 키 기준 자동 선택 — Anthropic 우선, 없으면 OpenAI
+// Anthropic → Gemini → OpenAI → OpenRouter 순 자동 선택
 async function getActiveProvider(): Promise<Provider> {
-  const jar = await cookies()
-  const hasAnthropic = !!(jar.get('anthropic_api_key')?.value || process.env.ANTHROPIC_API_KEY)
-  const hasOpenai    = !!(jar.get('openai_api_key')?.value    || process.env.OPENAI_API_KEY)
-  if (hasAnthropic) return 'anthropic'
-  if (hasOpenai)    return 'openai'
+  const status = await getKeyStatus()
+  if (status.anthropic)  return 'anthropic'
+  if (status.gemini)     return 'gemini'
+  if (status.openai)     return 'openai'
+  if (status.openrouter) return 'openrouter'
   throw new Error('API 키를 먼저 설정해주세요. 우측 상단 ⚙️를 눌러 입력하세요.')
 }
 
 // ── Client factories ────────────────────────────────────────
 
-async function anthropicClient() {
+async function resolveKey(provider: Provider): Promise<string> {
   const jar = await cookies()
-  const apiKey = jar.get('anthropic_api_key')?.value || process.env.ANTHROPIC_API_KEY
-  if (!apiKey) throw new Error('Anthropic API 키가 없어요.')
-  return new Anthropic({ apiKey })
+  const key = jar.get(COOKIE_NAME[provider])?.value || process.env[ENV_NAME[provider]]
+  if (!key) throw new Error(`${provider} API 키가 없어요.`)
+  return key
+}
+
+async function anthropicClient() {
+  return new Anthropic({ apiKey: await resolveKey('anthropic') })
 }
 
 async function openaiClient() {
-  const jar = await cookies()
-  const apiKey = jar.get('openai_api_key')?.value || process.env.OPENAI_API_KEY
-  if (!apiKey) throw new Error('OpenAI API 키가 없어요.')
-  return new OpenAI({ apiKey })
+  return new OpenAI({ apiKey: await resolveKey('openai') })
+}
+
+async function geminiClient() {
+  return new GoogleGenerativeAI(await resolveKey('gemini'))
+}
+
+async function openrouterClient() {
+  return new OpenAI({
+    apiKey: await resolveKey('openrouter'),
+    baseURL: 'https://openrouter.ai/api/v1',
+  })
 }
 
 // ── Helpers ─────────────────────────────────────────────────
@@ -114,6 +144,30 @@ async function doScan(base64: string, mediaType: string, provider: Provider): Pr
     })
     return parseJsonArray<string>(res.choices[0]?.message?.content ?? '[]')
   }
+  if (provider === 'openrouter') {
+    const client = await openrouterClient()
+    const res = await client.chat.completions.create({
+      model: 'openai/gpt-4o',
+      max_tokens: 1024,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: `data:${mediaType};base64,${base64}` } },
+          { type: 'text', text: INGREDIENT_PROMPT },
+        ],
+      }],
+    })
+    return parseJsonArray<string>(res.choices[0]?.message?.content ?? '[]')
+  }
+  if (provider === 'gemini') {
+    const client = await geminiClient()
+    const model = client.getGenerativeModel({ model: 'gemini-2.5-pro' })
+    const res = await model.generateContent([
+      { inlineData: { data: base64, mimeType: mediaType } },
+      INGREDIENT_PROMPT,
+    ])
+    return parseJsonArray<string>(res.response.text())
+  }
   const client = await anthropicClient()
   const res = await client.messages.create({
     model: 'claude-sonnet-4-6',
@@ -146,6 +200,21 @@ async function doRecipes(ingredients: string[], provider: Provider): Promise<Rec
       messages: [{ role: 'user', content: recipePrompt(ingredients) }],
     })
     return parseJsonArray<Recipe>(res.choices[0]?.message?.content ?? '[]')
+  }
+  if (provider === 'openrouter') {
+    const client = await openrouterClient()
+    const res = await client.chat.completions.create({
+      model: 'openai/gpt-4o',
+      max_tokens: 2048,
+      messages: [{ role: 'user', content: recipePrompt(ingredients) }],
+    })
+    return parseJsonArray<Recipe>(res.choices[0]?.message?.content ?? '[]')
+  }
+  if (provider === 'gemini') {
+    const client = await geminiClient()
+    const model = client.getGenerativeModel({ model: 'gemini-2.5-pro' })
+    const res = await model.generateContent(recipePrompt(ingredients))
+    return parseJsonArray<Recipe>(res.response.text())
   }
   const client = await anthropicClient()
   const res = await client.messages.create({
