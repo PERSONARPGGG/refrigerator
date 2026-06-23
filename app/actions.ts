@@ -226,6 +226,41 @@ async function doRecipes(ingredients: string[], provider: Provider): Promise<Rec
   return parseJsonArray<Recipe>(text)
 }
 
+// ── Visit counter ────────────────────────────────────────────
+
+interface VisitStore { total: number; todayCount: number; todayDate: string }
+const g = globalThis as typeof globalThis & { _visits?: VisitStore }
+
+function visitStore(): VisitStore {
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' })
+  if (!g._visits) g._visits = { total: 0, todayCount: 0, todayDate: today }
+  if (g._visits.todayDate !== today) { g._visits.todayDate = today; g._visits.todayCount = 0 }
+  return g._visits
+}
+
+export async function recordVisit(): Promise<{ today: number; total: number }> {
+  const s = visitStore(); s.total++; s.todayCount++
+  return { today: s.todayCount, total: s.total }
+}
+
+export async function getVisits(): Promise<{ today: number; total: number }> {
+  const s = visitStore()
+  return { today: s.todayCount, total: s.total }
+}
+
+// ── Active provider label ─────────────────────────────────────
+
+const PROVIDER_LABEL: Record<Provider, string> = {
+  anthropic: 'Claude', gemini: 'Gemini', openai: 'GPT-4o', openrouter: 'OpenRouter',
+}
+
+export async function getActiveProviderLabel(): Promise<string | null> {
+  try {
+    const p = await getActiveProvider()
+    return PROVIDER_LABEL[p]
+  } catch { return null }
+}
+
 // ── Public Server Actions ────────────────────────────────────
 
 export async function scanIngredients(formData: FormData): Promise<string[]> {
