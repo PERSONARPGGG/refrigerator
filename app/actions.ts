@@ -19,7 +19,7 @@ const COOKIE_OPTS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
   sameSite: 'strict' as const,
-  maxAge: 60 * 60 * 24 * 90, // 90일
+  maxAge: 60 * 60 * 24 * 90,
   path: '/',
 }
 
@@ -42,19 +42,29 @@ export async function getKeyStatus(): Promise<{ hasAnthropic: boolean; hasOpenai
   }
 }
 
+// 설정된 키 기준 자동 선택 — Anthropic 우선, 없으면 OpenAI
+async function getActiveProvider(): Promise<Provider> {
+  const jar = await cookies()
+  const hasAnthropic = !!(jar.get('anthropic_api_key')?.value || process.env.ANTHROPIC_API_KEY)
+  const hasOpenai    = !!(jar.get('openai_api_key')?.value    || process.env.OPENAI_API_KEY)
+  if (hasAnthropic) return 'anthropic'
+  if (hasOpenai)    return 'openai'
+  throw new Error('API 키를 먼저 설정해주세요. 우측 상단 ⚙️를 눌러 입력하세요.')
+}
+
 // ── Client factories ────────────────────────────────────────
 
 async function anthropicClient() {
   const jar = await cookies()
   const apiKey = jar.get('anthropic_api_key')?.value || process.env.ANTHROPIC_API_KEY
-  if (!apiKey) throw new Error('Anthropic API 키가 없어요. 설정에서 입력해주세요.')
+  if (!apiKey) throw new Error('Anthropic API 키가 없어요.')
   return new Anthropic({ apiKey })
 }
 
 async function openaiClient() {
   const jar = await cookies()
   const apiKey = jar.get('openai_api_key')?.value || process.env.OPENAI_API_KEY
-  if (!apiKey) throw new Error('OpenAI API 키가 없어요. 설정에서 입력해주세요.')
+  if (!apiKey) throw new Error('OpenAI API 키가 없어요.')
   return new OpenAI({ apiKey })
 }
 
@@ -86,9 +96,24 @@ function recipePrompt(ingredients: string[]) {
 ]`
 }
 
-// ── Anthropic ───────────────────────────────────────────────
+// ── AI calls ─────────────────────────────────────────────────
 
-async function scanWithAnthropic(base64: string, mediaType: string): Promise<string[]> {
+async function doScan(base64: string, mediaType: string, provider: Provider): Promise<string[]> {
+  if (provider === 'openai') {
+    const client = await openaiClient()
+    const res = await client.chat.completions.create({
+      model: 'gpt-4o',
+      max_tokens: 1024,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: `data:${mediaType};base64,${base64}` } },
+          { type: 'text', text: INGREDIENT_PROMPT },
+        ],
+      }],
+    })
+    return parseJsonArray<string>(res.choices[0]?.message?.content ?? '[]')
+  }
   const client = await anthropicClient()
   const res = await client.messages.create({
     model: 'claude-sonnet-4-6',
@@ -112,7 +137,16 @@ async function scanWithAnthropic(base64: string, mediaType: string): Promise<str
   return parseJsonArray<string>(text)
 }
 
-async function recipesWithAnthropic(ingredients: string[]): Promise<Recipe[]> {
+async function doRecipes(ingredients: string[], provider: Provider): Promise<Recipe[]> {
+  if (provider === 'openai') {
+    const client = await openaiClient()
+    const res = await client.chat.completions.create({
+      model: 'gpt-4o',
+      max_tokens: 2048,
+      messages: [{ role: 'user', content: recipePrompt(ingredients) }],
+    })
+    return parseJsonArray<Recipe>(res.choices[0]?.message?.content ?? '[]')
+  }
   const client = await anthropicClient()
   const res = await client.messages.create({
     model: 'claude-sonnet-4-6',
@@ -123,74 +157,17 @@ async function recipesWithAnthropic(ingredients: string[]): Promise<Recipe[]> {
   return parseJsonArray<Recipe>(text)
 }
 
-// ── OpenAI ──────────────────────────────────────────────────
-
-async function scanWithOpenAI(base64: string, mediaType: string): Promise<string[]> {
-  const client = await openaiClient()
-  const res = await client.chat.completions.create({
-    model: 'gpt-4o',
-    max_tokens: 1024,
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'image_url', image_url: { url: `data:${mediaType};base64,${base64}` } },
-        { type: 'text', text: INGREDIENT_PROMPT },
-      ],
-    }],
-  })
-  const text = res.choices[0]?.message?.content ?? '[]'
-  return parseJsonArray<string>(text)
-}
-
-async function recipesWithOpenAI(ingredients: string[]): Promise<Recipe[]> {
-  const client = await openaiClient()
-  const res = await client.chat.completions.create({
-    model: 'gpt-4o',
-    max_tokens: 2048,
-    messages: [{ role: 'user', content: recipePrompt(ingredients) }],
-  })
-  const text = res.choices[0]?.message?.content ?? '[]'
-  return parseJsonArray<Recipe>(text)
-}
-
 // ── Public Server Actions ────────────────────────────────────
 
-async function extractImageData(formData: FormData) {
+export async function scanIngredients(formData: FormData): Promise<string[]> {
+  const provider = await getActiveProvider()
   const file = formData.get('image') as File
   const bytes = await file.arrayBuffer()
-  return { base64: Buffer.from(bytes).toString('base64'), mediaType: file.type }
+  const base64 = Buffer.from(bytes).toString('base64')
+  return doScan(base64, file.type, provider)
 }
 
-export async function scanIngredients(formData: FormData, provider: Provider): Promise<string[]> {
-  const { base64, mediaType } = await extractImageData(formData)
-  return provider === 'openai'
-    ? scanWithOpenAI(base64, mediaType)
-    : scanWithAnthropic(base64, mediaType)
-}
-
-export async function scanIngredientsCompare(
-  formData: FormData,
-): Promise<{ anthropic: string[]; openai: string[] }> {
-  const { base64, mediaType } = await extractImageData(formData)
-  const [anthropic, openai] = await Promise.all([
-    scanWithAnthropic(base64, mediaType),
-    scanWithOpenAI(base64, mediaType),
-  ])
-  return { anthropic, openai }
-}
-
-export async function getRecipes(ingredients: string[], provider: Provider): Promise<Recipe[]> {
-  return provider === 'openai'
-    ? recipesWithOpenAI(ingredients)
-    : recipesWithAnthropic(ingredients)
-}
-
-export async function getRecipesCompare(
-  ingredients: string[],
-): Promise<{ anthropic: Recipe[]; openai: Recipe[] }> {
-  const [anthropic, openai] = await Promise.all([
-    recipesWithAnthropic(ingredients),
-    recipesWithOpenAI(ingredients),
-  ])
-  return { anthropic, openai }
+export async function getRecipes(ingredients: string[]): Promise<Recipe[]> {
+  const provider = await getActiveProvider()
+  return doRecipes(ingredients, provider)
 }
